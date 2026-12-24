@@ -5,6 +5,7 @@
 // BUY:  яг урвуу. High-ийг биеэрээ эвдэж хаагаагүй бол BUY гэж үзэхгүй.
 // Өдрийн график дээр үнэ EMA50-ийн доор бол зөвхөн SELL, дээр бол зөвхөн BUY өгнө.
 // SL толгойн цаана, TP1 эвдсэний дараах low, TP2, TP3 түүний доорх дараагийн low-ууд.
+// 15m-ээс бага график дээр нэг чиглэлд нэг удаад нэг л signal явуулж, TP3-ыг 1:6 орчимд тавина.
 // Гарсан signal алга болохгүй, байраа солихгүй.
 indicator("Мөр Толгой Мөр SELL/BUY", "МТМ", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500)
 
@@ -27,6 +28,7 @@ int iEma = input.int(200, "", minval = 5, inline = "ema", group = G2, tooltip = 
 string G3 = "3. SL / TP"
 float iBuf = input.float(0.2, "SL толгойноос цааш (ATR)", minval = 0, step = 0.1, group = G3)
 float iRR = input.float(0.5, "TP1 хүртэлх хамгийн бага RR", minval = 0, step = 0.1, group = G3, tooltip = "Энэ RR гарах түвшнээс муу үнээр entry өгөхгүй, үнэ цааш орж ирэхийг хүлээнэ.")
+string iSolo = input.string("15m-ээс бага график", "Нэг удаад нэг арилжаа, хол TP3", options = ["15m-ээс бага график", "Бүх график", "Унтраах"], group = G3, tooltip = "Явж байгаа signal SL эсвэл TP3-д хүрч дуустал тэр чиглэлд шинэ signal өгөхгүй. TP3-ыг 1:6 орчимд тавьж, хамгийн ихдээ 900 candle барина.\nTP1, TP2 дээр бүтнээр нь хаадаг бол унтраана.")
 
 string G4 = "4. Харагдац"
 bool iPanel = input.bool(true, "Тренд, үр дүнгийн хүснэгт", group = G4)
@@ -127,7 +129,7 @@ eraseSetup(Setup s) =>
     s.zone := na
     s.bosBar
 
-// Хүлээж байгаа pattern. Хуучин candle-ууд дээр болон трендийн эсрэг үед зурахгүй.
+// Хүлээж байгаа pattern. Тэр чиглэлд signal гарах боломжгүй үед зурахгүй.
 moveSetup(Setup s, bool show) =>
     if show
         drawPath(s)
@@ -177,7 +179,7 @@ var array<float> sums = array.new<float>(3, 0.0)    // тэр TP хүртэл б
 var int total = 0
 var int usedSell = -1       // signal өгсөн толгой: нэг толгойноос нэг л signal
 var int usedBuy = -1
-var float sellSl = na       // явж байгаа SELL / BUY: SL эсвэл TP1-д хүртэл тэр чиглэлд дахин signal өгөхгүй
+var float sellSl = na       // явж байгаа SELL / BUY: SL эсвэл TP1-д (solo үед TP3-д) хүртэл тэр чиглэлд дахин signal өгөхгүй
 var float sellTp = na
 var float buySl = na
 var float buyTp = na
@@ -191,7 +193,9 @@ bool atTouch = iWhen == "Мөрөнд хүрмэгц"
 float swingSize = iSize == "Том" ? 2.5 : iSize == "Дунд" ? 1.5 : 1.25     // ATR
 float headSize = iSize == "Том" ? 4.0 : iSize == "Дунд" ? 3.0 : 2.0       // low-оос толгой хүртэл, ATR
 float SAME = 0.3            // хоёр орой энэ ATR-ийн зөрүүтэй бол тэнцүү (M / W)
-int MAX_AGE = 300           // pattern-ий, мөн арилжааны хамгийн урт хугацаа, candle
+int MAX_AGE = 300           // pattern-ий хамгийн урт хугацаа, candle
+bool solo = iSolo == "Бүх график" or (iSolo != "Унтраах" and timeframe.in_seconds() < 900)
+int holdBars = solo ? 900 : MAX_AGE     // арилжааны хамгийн урт хугацаа, candle
 
 float atr = ta.atr(14)
 float ema = ta.ema(close, iEma)
@@ -202,8 +206,6 @@ float ema1 = ema[1]
 int dayTrend = na(dayEma) ? 0 : dayClose < dayEma ? -1 : 1
 bool canSell = iSide != "Зөвхөн BUY" and (not iDay or dayTrend <= 0)
 bool canBuy = iSide != "Зөвхөн SELL" and (not iDay or dayTrend >= 0)
-bool showSell = canSell and barstate.islast
-bool showBuy = canBuy and barstate.islast
 
 bool sellSignal = false
 bool buySignal = false
@@ -243,14 +245,22 @@ if running.size() > 0
             for k = 0 to 2
                 if t.dir < 0 ? low <= t.tp.get(k) : high >= t.tp.get(k)
                     t.won := math.max(t.won, k + 1)
-        bool done = stopped or t.won == 3 or bar_index - t.bar >= MAX_AGE
+        bool done = stopped or t.won == 3 or bar_index - t.bar >= holdBars
         if done or barstate.islast
             for b in t.boxes
                 b.set_right(bar_index + (done ? 0 : AHEAD))
+                // эхлэл нь дэлгэцээс гарсан урт арилжааны үнийг одоогийн candle-ийн талд бичнэ
+                b.set_text_halign(not done and bar_index - t.bar > 100 ? text.align_right : text.align_left)
         if done
             total += 1
             finish(t, stopped)
             running.remove(i)
+            if solo and t.dir < 0
+                sellSl := na
+                sellTp := na
+            if solo and t.dir > 0
+                buySl := na
+                buyTp := na
 
 // ── 2. Эвдсэн pattern мөр рүүгээ буцаж ирсэн эсэх ───────────────────────────
 // Нэг candle дээр хэд хэдэн мөрөнд хүрвэл түрүүлж хүрсэн нь signal болно, бусдыг нь хаяна
@@ -298,8 +308,6 @@ if setups.size() > 0
             eraseSetup(s)
         if hit or dead
             setups.remove(i)
-        else
-            moveSetup(s, s.dir < 0 ? showSell : showBuy)
 
 for q = 0 to 1
     Setup s = q == 0 ? hitSell : hitBuy
@@ -318,7 +326,7 @@ for q = 0 to 1
             float risk = f * s.sl - entry
             float tp1 = f * s.ll
             float tp2 = nextTarget(swings, s, entry, risk, tp1, 1.5, 3, 2)
-            float tp3 = nextTarget(swings, s, entry, risk, tp2, 3, 6, 4)
+            float tp3 = nextTarget(swings, s, entry, risk, tp2, solo ? 4.5 : 3, solo ? 8 : 6, solo ? 6 : 4)
             float tp2Px = f * tp2
             float tp3Px = f * tp3
             string rr1 = " (1:" + str.tostring((entry - tp1) / risk, "0.0") + ")"
@@ -333,13 +341,13 @@ for q = 0 to 1
                 sellPx := array.from(s.entry, s.sl, s.ll, tp2Px, tp3Px)
                 sellText := msg
                 sellSl := alive ? s.sl : na
-                sellTp := alive ? s.ll : na
+                sellTp := alive ? (solo ? tp3Px : s.ll) : na
             else
                 buySignal := true
                 buyPx := array.from(s.entry, s.sl, s.ll, tp2Px, tp3Px)
                 buyText := msg
                 buySl := alive ? s.sl : na
-                buyTp := alive ? s.ll : na
+                buyTp := alive ? (solo ? tp3Px : s.ll) : na
 
             color c = sell ? cSell : cBuy
             drawPath(s)
@@ -374,6 +382,10 @@ for q = 0 to 1
             trades.push(t)
             if trades.size() > math.max(iKeep, 1)
                 eraseBoxes(trades.shift())
+
+// Энэ чиглэлд одоо шинэ signal гарах боломжтой эсэх
+bool openSell = canSell and not (solo and not na(sellSl))
+bool openBuy = canBuy and not (solo and not na(buySl))
 
 // ── 3. Candle хаагдсаны дараа: swing, эвдрэл, шинэ pattern ──────────────────
 if barstate.isconfirmed and not na(atr)
@@ -485,16 +497,21 @@ if barstate.isconfirmed and not na(atr)
                             eraseSetup(old)
                             setups.remove(i)
             setups.push(s)
-            moveSetup(s, s.dir < 0 ? showSell : showBuy)
-            if s.dir < 0 and canSell
+            if s.dir < 0 and openSell
                 sellReady := true
-            if s.dir > 0 and canBuy
+            if s.dir > 0 and openBuy
                 buyReady := true
 
+if barstate.islast
+    for s in setups
+        moveSetup(s, s.dir < 0 ? openSell : openBuy)
+
 // ── Тренд, үр дүнгийн хүснэгт ───────────────────────────────────────────────
-var table panel = table.new(position.top_right, 3, 5, border_width = 1, border_color = color.new(chart.fg_color, 85))
+var table panel = table.new(position.top_right, 3, 6, border_width = 1, border_color = color.new(chart.fg_color, 85))
 if barstate.isfirst
     panel.merge_cells(0, 0, 2, 0)
+    if solo
+        panel.merge_cells(0, 5, 2, 5)
 
 put(int col, int row, string txt, color bg, string tip = "") =>
     panel.cell(col, row, txt, text_color = chart.fg_color, text_size = size.small, text_halign = col == 0 ? text.align_left : text.align_right, bgcolor = bg, tooltip = tip)
@@ -511,6 +528,11 @@ if iPanel and barstate.islast
         put(0, k + 2, "TP" + str.tostring(k + 1), bg)
         put(1, k + 2, total > 0 ? str.tostring(100.0 * hits.get(k) / total, "0") + "%" : "-", bg)
         put(2, k + 2, total > 0 ? (mean > 0 ? "+" : "") + str.tostring(mean, "0.00") + "R" : "-", bg)
+    if solo
+        string going = ""
+        for t in running
+            going += (going == "" ? "" : ", ") + (t.dir < 0 ? "SELL " : "BUY ") + fmt(t.entry) + (t.won > 0 ? " ✓TP" + str.tostring(t.won) : "")
+        put(0, 5, going == "" ? "Шинэ signal хүлээж байна" : "Явж байна: " + going, bg, "Явж байгаа signal SL эсвэл TP3-д хүрч дуустал тэр чиглэлд шинэ signal гарахгүй.")
 
 // ── Alert ба Data window ────────────────────────────────────────────────────
 if sellSignal
